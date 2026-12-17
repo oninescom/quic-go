@@ -46,6 +46,11 @@ func validateConfig(config *Config) error {
 	if config.MaxConnectionReceiveWindow > quicvarint.Max {
 		config.MaxConnectionReceiveWindow = quicvarint.Max
 	}
+	if config.streamBudget.enabled {
+		if err := populateConfig(config).validateStreamBudget(); err != nil {
+			return err
+		}
+	}
 	if config.InitialPacketSize > 0 && config.InitialPacketSize < protocol.MinInitialPacketSize {
 		config.InitialPacketSize = protocol.MinInitialPacketSize
 	}
@@ -116,6 +121,7 @@ func populateConfig(config *Config) *Config {
 		KeepAlivePeriod:                  config.KeepAlivePeriod,
 		InitialStreamReceiveWindow:       initialStreamReceiveWindow,
 		MaxStreamReceiveWindow:           maxStreamReceiveWindow,
+		streamBudget:                     config.streamBudget,
 		InitialConnectionReceiveWindow:   initialConnectionReceiveWindow,
 		MaxConnectionReceiveWindow:       maxConnectionReceiveWindow,
 		AllowConnectionWindowIncrease:    config.AllowConnectionWindowIncrease,

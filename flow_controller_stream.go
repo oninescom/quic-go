@@ -21,6 +21,7 @@ type streamFlowController struct {
 	connection *connectionFlowController
 
 	receivedFinalOffset bool
+	extraCredit         protocol.ByteCount
 }
 
 // newStreamFlowController gets a new flow controller for a stream.
@@ -49,6 +50,18 @@ func newStreamFlowController(
 
 // UpdateHighestReceived updates the highestReceived value, if the offset is higher.
 func (c *streamFlowController) UpdateHighestReceived(offset protocol.ByteCount, final bool, now monotime.Time) error {
+	err := c.updateHighestReceived(offset, final, now)
+	if err == nil && final && c.connection.budget != nil {
+		c.mutex.Lock()
+		c.connection.mutex.Lock()
+		c.trimGrant(offset)
+		c.connection.mutex.Unlock()
+		c.mutex.Unlock()
+	}
+	return err
+}
+
+func (c *streamFlowController) updateHighestReceived(offset protocol.ByteCount, final bool, now monotime.Time) error {
 	// If the final offset for this stream is already known, check for consistency.
 	if c.receivedFinalOffset {
 		// If we receive another final offset, check that it's the same.
@@ -104,19 +117,30 @@ func (c *streamFlowController) AddBytesRead(n protocol.ByteCount) (hasStreamWind
 	c.mutex.Lock()
 	c.addBytesRead(n)
 	hasStreamWindowUpdate = c.shouldQueueWindowUpdate()
+	if c.connection.budget != nil {
+		hasConnWindowUpdate = c.consumeBudget(n)
+		c.mutex.Unlock()
+		return
+	}
 	c.mutex.Unlock()
 	hasConnWindowUpdate = c.connection.AddBytesRead(n)
 	return
 }
 
-func (c *streamFlowController) Abandon() {
+func (c *streamFlowController) Abandon() (queueConnectionUpdate bool) {
 	c.mutex.Lock()
 	unread := c.highestReceived - c.bytesRead
 	c.bytesRead = c.highestReceived
+	if c.connection.budget != nil {
+		queueConnectionUpdate = unread > 0 && c.consumeBudget(unread)
+		c.mutex.Unlock()
+		return queueConnectionUpdate
+	}
 	c.mutex.Unlock()
 	if unread > 0 {
 		c.connection.AddBytesRead(unread)
 	}
+	return false
 }
 
 func (c *streamFlowController) UpdateSendWindow(offset protocol.ByteCount) (updated bool) {
@@ -183,6 +207,9 @@ func (c *streamFlowController) GetWindowUpdate(now monotime.Time) protocol.ByteC
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if c.connection.budget != nil {
+		return c.budgetedWindowUpdate(now)
+	}
 	oldWindowSize := c.receiveWindowSize
 	offset := c.getWindowUpdate(now)
 	if c.receiveWindowSize > oldWindowSize { // auto-tuning enlarged the window size

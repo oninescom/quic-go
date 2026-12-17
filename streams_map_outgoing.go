@@ -22,6 +22,7 @@ type outgoingStreamsMap[T outgoingStream] struct {
 
 	streamType protocol.StreamType
 	streams    map[protocol.StreamID]T
+	localLimit int64 // concurrent receive slots reserved for locally opened bidi streams, zero if unlimited
 
 	openQueue []chan struct{}
 
@@ -62,6 +63,10 @@ func newOutgoingStreamsMap[T outgoingStream](
 	}
 }
 
+func (m *outgoingStreamsMap[T]) canOpen() bool {
+	return m.nextStream <= m.maxStream && (m.localLimit == 0 || int64(len(m.streams)) < m.localLimit)
+}
+
 func (m *outgoingStreamsMap[T]) OpenStream() (T, error) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -71,7 +76,7 @@ func (m *outgoingStreamsMap[T]) OpenStream() (T, error) {
 	}
 
 	// if there are OpenStreamSync calls waiting, return an error here
-	if len(m.openQueue) > 0 || m.nextStream > m.maxStream {
+	if len(m.openQueue) > 0 || !m.canOpen() {
 		m.maybeSendBlockedFrame()
 		return *new(T), &StreamLimitReachedError{}
 	}
@@ -88,7 +93,7 @@ func (m *outgoingStreamsMap[T]) OpenStreamSync(ctx context.Context) (T, error) {
 	if err := ctx.Err(); err != nil {
 		return *new(T), err
 	}
-	if len(m.openQueue) == 0 && m.nextStream <= m.maxStream {
+	if len(m.openQueue) == 0 && m.canOpen() {
 		return m.openStream(), nil
 	}
 
@@ -122,7 +127,7 @@ func (m *outgoingStreamsMap[T]) OpenStreamSync(ctx context.Context) (T, error) {
 			m.maybeUnblockOpenSync()
 			return *new(T), err
 		}
-		if m.nextStream > m.maxStream {
+		if !m.canOpen() {
 			// no stream available. Continue waiting
 			continue
 		}
@@ -143,7 +148,7 @@ func (m *outgoingStreamsMap[T]) openStream() T {
 // maybeSendBlockedFrame queues a STREAMS_BLOCKED frame for the current stream offset,
 // if we haven't sent one for this offset yet
 func (m *outgoingStreamsMap[T]) maybeSendBlockedFrame() {
-	if m.blockedSent {
+	if m.blockedSent || (m.localLimit != 0 && m.nextStream <= m.maxStream) {
 		return
 	}
 
@@ -183,6 +188,9 @@ func (m *outgoingStreamsMap[T]) DeleteStream(id protocol.StreamID) error {
 		}
 	}
 	delete(m.streams, id)
+	if m.localLimit != 0 {
+		m.maybeUnblockOpenSync()
+	}
 	return nil
 }
 
@@ -225,7 +233,7 @@ func (m *outgoingStreamsMap[T]) maybeUnblockOpenSync() {
 	if len(m.openQueue) == 0 {
 		return
 	}
-	if m.nextStream > m.maxStream {
+	if !m.canOpen() {
 		return
 	}
 	// unblockOpenSync is called both from OpenStreamSync and from SetMaxStream.

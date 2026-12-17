@@ -137,6 +137,8 @@ type Config struct {
 	// If this value is zero, it will default to 6 MB.
 	// Values larger than the maximum varint (quicvarint.Max) will be clipped to that value.
 	MaxStreamReceiveWindow uint64
+	// Configured by SetStreamReceiveBudget. Disabled by default.
+	streamBudget streamBudgetConfig
 	// InitialConnectionReceiveWindow is the initial size of the stream-level flow control window for receiving data.
 	// If the application is consuming data quickly enough, the flow control auto-tuning algorithm
 	// will increase the window up to MaxConnectionReceiveWindow.

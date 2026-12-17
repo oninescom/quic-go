@@ -251,7 +251,9 @@ func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnW
 		bytesRead += m
 
 		if s.isRemoteCancellationEffective() {
-			s.flowController.Abandon()
+			if s.flowController.Abandon() {
+				hasConnWindowUpdate = true
+			}
 		}
 
 		if s.readPosInFrame >= len(s.currentFrame) && s.currentFrameIsLast {
@@ -416,7 +418,7 @@ func (s *ReceiveStream) CancelRead(errorCode StreamErrorCode) {
 		s.sender.onHasStreamControlFrame(s.streamID, s)
 	}
 	if completed {
-		s.flowController.Abandon()
+		s.abandon()
 		s.sender.onStreamCompleted(s.streamID)
 	}
 }
@@ -448,7 +450,7 @@ func (s *ReceiveStream) handleStreamFrame(frame *wire.StreamFrame, now monotime.
 	s.mutex.Unlock()
 
 	if completed {
-		s.flowController.Abandon()
+		s.abandon()
 		s.sender.onStreamCompleted(s.streamID)
 	}
 	if callback != nil {
@@ -507,9 +509,9 @@ func (s *ReceiveStream) handleResetStreamFrameImpl(frame *wire.ResetStreamFrame,
 	if (!s.cancelledRemotely && s.reliableSize == 0) || frame.ReliableSize < s.reliableSize {
 		s.reliableSize = frame.ReliableSize
 	}
-	if s.readPos >= s.reliableSize {
+	if s.readPos >= s.reliableSize || s.cancelledLocally {
 		// calling Abandon multiple times is a no-op
-		s.flowController.Abandon()
+		s.abandon()
 	}
 	// ignore duplicate RESET_STREAM frames for this stream (after checking their final offset)
 	if s.cancelledRemotely {
@@ -524,6 +526,12 @@ func (s *ReceiveStream) handleResetStreamFrameImpl(frame *wire.ResetStreamFrame,
 	s.cancelErr = &StreamError{StreamID: s.streamID, ErrorCode: frame.ErrorCode, Remote: true}
 	s.signalRead()
 	return nil
+}
+
+func (s *ReceiveStream) abandon() {
+	if s.flowController.Abandon() {
+		s.sender.onHasConnectionData()
+	}
 }
 
 func (s *ReceiveStream) takeReceiveFinalSizeCallback() (int64, func(int64)) {
@@ -550,10 +558,14 @@ func (s *ReceiveStream) getControlFrame(now monotime.Time) (_ ackhandler.Frame, 
 	}
 
 	s.queuedMaxStreamData = false
+	offset := s.flowController.GetWindowUpdate(now)
+	if offset == 0 {
+		return ackhandler.Frame{}, false, false
+	}
 	return ackhandler.Frame{
 		Frame: &wire.MaxStreamDataFrame{
 			StreamID:          s.streamID,
-			MaximumStreamData: s.flowController.GetWindowUpdate(now),
+			MaximumStreamData: offset,
 		},
 	}, true, false
 }

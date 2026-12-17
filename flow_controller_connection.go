@@ -12,6 +12,7 @@ import (
 
 type connectionFlowController struct {
 	receiveFlowController
+	budget *streamReceiveBudget // immutable pointer, accounting protected by the receive mutex
 
 	// Protects send-side state, which TryWriteAll can access from application goroutines.
 	sendMutex     sync.Mutex
@@ -138,6 +139,9 @@ func (c *connectionFlowController) GetWindowUpdate(now monotime.Time) protocol.B
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if c.budget != nil && c.budget.grow && c.growStreamBudget(now) {
+		return c.receiveWindow
+	}
 	oldWindowSize := c.receiveWindowSize
 	offset := c.getWindowUpdate(now)
 	if c.logger.Debug() && oldWindowSize < c.receiveWindowSize {

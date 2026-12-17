@@ -786,6 +786,10 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 			return nil
 		}
 		config = populateConfig(conf)
+		if config.streamBudget.enabled && config.validateStreamBudget() != nil {
+			s.refuseNewConn(p, hdr)
+			return nil
+		}
 	}
 
 	var conn *wrappedConn

@@ -550,6 +550,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 		c.rttStats,
 		c.logger,
 	)
+	if c.config.streamBudget.enabled {
+		c.connFlowController.budget = c.config.newStreamBudget()
+	}
 	c.earlyConnReadyChan = make(chan struct{})
 	c.streamsMap = newStreamsMap(
 		c.ctx,
@@ -561,6 +564,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 		c.config.RequireStreamCreditRelease,
 		c.perspective,
 	)
+	if c.config.streamBudget.enabled {
+		c.streamsMap.outgoingBidiStreams.localLimit = c.config.streamBudget.maxOutgoing
+	}
 	c.framer = newFramer(c.connFlowController)
 	c.receivedPackets.Init(r)
 	c.notifyReceivedPacket = make(chan struct{}, 1)

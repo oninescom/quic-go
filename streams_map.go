@@ -64,6 +64,11 @@ func newStreamsMap(
 }
 
 func (m *streamsMap) initMaps() {
+	var localLimit int64
+	if m.outgoingBidiStreams != nil {
+		// Preserve the receive budget's slot reservation on 0-RTT rejection.
+		localLimit = m.outgoingBidiStreams.localLimit
+	}
 	m.outgoingBidiStreams = newOutgoingStreamsMap(
 		protocol.StreamTypeBidi,
 		func(id protocol.StreamID) *Stream {
@@ -72,6 +77,7 @@ func (m *streamsMap) initMaps() {
 		m.queueControlFrame,
 		m.perspective,
 	)
+	m.outgoingBidiStreams.localLimit = localLimit
 	m.incomingBidiStreams = newIncomingStreamsMap(
 		protocol.StreamTypeBidi,
 		func(id protocol.StreamID) *Stream {
